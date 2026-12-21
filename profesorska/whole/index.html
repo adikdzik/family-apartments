@@ -74,7 +74,7 @@ const BEDROOM = [0,3.042,2.107,5.107];                 // never filmed, not walk
 const DOORS = [
   [3.14,4.19, 1.85,2.35],    // kids' room - hallway
   [4.04,4.54, 4.30,5.05],    // hallway - kitchen
-  [4.50,5.40, 3.95,4.45],    // bathroom - kitchen
+  [4.98,5.83, 3.95,4.45],    // bathroom - kitchen (just past the washing machine)
   [4.04,4.54, 5.75,6.75],    // living room - kitchen (the real doorway seen on the tape)
 ];
 // Furniture added from the family's later photos of the kids' room (not on the 1997 tape).
@@ -128,7 +128,11 @@ const $ = s => document.querySelector(s);
   function box(r, g, open){ group = g; const [x0,x1,z0,z1] = r;
     if (!open) wall(x0-OFF, z0-OFF, x1+OFF, z0-OFF); wall(x0-OFF, z1+OFF, x1+OFF, z1+OFF);
     wall(x0-OFF, z0-OFF, x0-OFF, z1+OFF); wall(x1+OFF, z0-OFF, x1+OFF, z1+OFF); }
-  for (const id of ORDER) { const g = ROOMS[id].walls = new THREE.Group(); scene.add(g); box(ROOMS[id].rect, g); }
+  for (const id of ORDER) { const g = ROOMS[id].walls = new THREE.Group(); scene.add(g); box(ROOMS[id].rect, g);
+    // floor and ceiling just outside each filmed room: where the tape left a hole you see plain room, not black
+    const [x0,x1,z0,z1] = ROOMS[id].rect, w = x1-x0+0.1, d = z1-z0+0.1;
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0x8f897f)); f.rotation.x = -Math.PI/2; f.position.set((x0+x1)/2, -0.03, (z0+z1)/2); g.add(f);
+    const c = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0xe8e5de)); c.rotation.x = Math.PI/2; c.position.set((x0+x1)/2, H+0.03, (z0+z1)/2); g.add(c); }
   // plain parts: the hallway and the front of the kitchen are one open space with the kitchen
   // the hallway's patterned wall panels, from the family's photos taken in the kids' room doorway
   { const t = new THREE.TextureLoader().load(PHOTO.panels); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping;
@@ -291,14 +295,13 @@ ren.setAnimationLoop(t => {
   if (a !== lastArea) { lastArea = a; $('#title b').textContent = a.name; $('#title span').textContent = a.sub; }
   if ((planTick += dt) > 0.1) { planTick = 0; drawPlan(); }
 });
-// Draw a filmed room only when you are in it or within a couple of metres of it; its plain outer walls
-// show only from outside, where they hide the blurry backs of the reconstruction.
+// Draw a filmed room only when you are in it or within a few metres of it. Its plain walls, floor and
+// ceiling stay just outside the filmed ones, so holes in the reconstruction show plain room, not black.
 function updateVisibility(){
   const x = cam.position.x, z = cam.position.z;
   for (const id of ORDER) {
     const R = ROOMS[id], inside = inRect(x, z, R.rect, 0);
     if (meshes[id]) meshes[id].visible = distToRect(x, z, R.rect) < 3.6;
-    R.walls.visible = !inside;
   }
 }
 window.debugCam = (x,z,y,p,h) => { cam.position.x = x; cam.position.z = z; yaw = tYaw = y; pitch = tPitch = p || 0; cam.position.y = h || EYE; };
