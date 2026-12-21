@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="Profesorska apartment, 1997, one continuous walkthrough">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Profesorska – whole apartment</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d0c0b;color:#f3eee6;font:15px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas#gl{display:block;width:100vw;height:100vh}
+  #title{position:fixed;top:max(12px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));text-shadow:0 1px 4px #000;pointer-events:none}
+  #title b{display:block;font-size:18px;font-weight:600}
+  #title span{font-size:12.5px;opacity:.75}
+  #plan{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));width:150px;height:116px;background:rgba(20,18,16,.62);border:1px solid rgba(255,255,255,.18);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);cursor:pointer}
+  #load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0d0c0b;transition:opacity .5s;text-align:center;padding:24px}
+  #load.hide{opacity:0;pointer-events:none}
+  #bar{width:220px;height:4px;background:#2b2723;border-radius:2px;overflow:hidden}
+  #bar i{display:block;height:100%;width:0;background:#f3eee6;transition:width .2s}
+  #hint{position:fixed;bottom:max(18px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;font-size:13px;opacity:.85;text-shadow:0 1px 3px #000;pointer-events:none;transition:opacity 1s;padding:0 16px}
+  #bg{position:fixed;left:max(14px,env(safe-area-inset-left));top:calc(max(12px,env(safe-area-inset-top)) + 48px);font-size:12px;opacity:.65;text-shadow:0 1px 3px #000;pointer-events:none}
+  #stick{position:fixed;width:110px;height:110px;margin:-55px 0 0 -55px;border-radius:50%;border:2px solid rgba(255,255,255,.35);display:none;pointer-events:none}
+  #knob{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:rgba(255,255,255,.55)}
+  @media (orientation:landscape) and (max-height:520px){
+    #plan{width:112px;height:87px;top:8px}
+    #title{top:8px} #title b{font-size:16px}
+    #bg{top:50px}
+  }
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "fflate":"https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js",
+  "@sparkjsdev/spark":"https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.js"
+}}
+</script>
+</head>
+<body>
+<div id="title"><b>Entrance</b><span>Summer 1994</span></div>
+<div id="bg"></div>
+<canvas id="plan" width="250" height="232" aria-label="Floor plan"></canvas>
+<div id="hint"></div>
+<div id="stick"><div id="knob"></div></div>
+<div id="load"><div id="msg">Loading the apartment…</div><div id="bar"><i></i></div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import {SparkRenderer, SplatMesh} from '@sparkjsdev/spark';
+import {unzipSync} from 'fflate';
+
+// One apartment, in metres: x = east, z = south, y = up. Laid out from the family's floor plan.
+// Each filmed room is a separate AI reconstruction (Gaussian splat) from the 1997 tape, scaled so its
+// ceiling is 2.5 m high, turned so its window wall faces outside, trimmed to its walls, and placed with
+// a scale (s), a turn about the vertical (phi) and a position (t). rect = floor area [x0, x1, z0, z1].
+const ROOMS = {
+  kitchen: {file:'rooms/kitchen.zip', s:3.9069, phi:2.81,    t:[6.869,1.7,9.2],    rect:[4.292,8.896,6.899,10.169]},
+  living:  {file:'rooms/living.zip',  s:1.1196, phi:0.925,   t:[2.496,-0.028,7.392], rect:[0,4.292,5.107,10.169]},
+  bath:    {file:'rooms/bath.zip',    s:1.3681, phi:-0.7069, t:[6.184,1.466,2.88], rect:[4.292,9.25,2.374,4.207]},
+  kids:    {file:'rooms/kids.zip',    s:2.995,  phi:-2.1729, t:[2.268,0.276,1.385], rect:[0,4.563,0,2.107]},
+};
+const ORDER = ['kitchen','living','bath','kids'];     // load order: nearest the entrance first
+const SUB = '4 September 1997';
+// Places you can walk, and the doorways that join them. The hallway and the front of the kitchen
+// (by the bathroom door) were never filmed, so they are plain floor and walls.
+const AREAS = [
+  {name:'Kitchen',     sub:SUB, r:ROOMS.kitchen.rect},
+  {name:'Kitchen',     sub:'Not filmed: plain walls', r:[4.292,8.896,4.207,6.899], plain:true},
+  {name:'Living room', sub:SUB, r:ROOMS.living.rect},
+  {name:'Hallway',     sub:'Not filmed: plain walls', r:[3.042,4.292,2.107,5.107], plain:true},
+  {name:'Bathroom',    sub:SUB, r:ROOMS.bath.rect},
+  {name:"Kids' room",  sub:SUB, r:ROOMS.kids.rect},
+];
+const BEDROOM = [0,3.042,2.107,5.107];                 // never filmed, not walkable
+const DOORS = [
+  [3.14,4.19, 1.85,2.35],    // kids' room - hallway
+  [4.04,4.54, 4.30,5.05],    // hallway - kitchen
+  [4.50,5.40, 3.95,4.45],    // bathroom - kitchen
+  [4.04,4.54, 5.75,6.75],    // living room - kitchen (the real doorway seen on the tape)
+  [4.35,8.85, 6.60,7.20],    // front of the kitchen - kitchen (open)
+];
+const EYE = 1.55, RADIUS = 0.2, SPEED = 1.1;           // metres, metres, metres per second
+// Where the video camera stood in each room: the views there look most like the tape.
+const SPOTS = {kitchen:{x:5.15,z:8.76,yaw:-1.742}, living:{x:1.51,z:5.75,yaw:-2.227}, kids:{x:1.15,z:1.86,yaw:-1.0}, bath:{x:6.32,z:3.5,yaw:0.664}};
+const START = SPOTS.kitchen;                           // in the kitchen, near the front door, facing the window
+
+const ren = new THREE.WebGLRenderer({canvas: document.createElement('canvas'), antialias:false});
+ren.domElement.id = 'gl';
+ren.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+ren.setSize(innerWidth, innerHeight);
+document.body.prepend(ren.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0c0b);
+const cam = new THREE.PerspectiveCamera(68, innerWidth/innerHeight, 0.05, 60);
+cam.rotation.order = 'YXZ';
+scene.add(new SparkRenderer({renderer: ren}));
+addEventListener('resize', () => ren.setSize(innerWidth, innerHeight));
+const $ = s => document.querySelector(s);
+
+// Plain geometry: floor and ceiling for the unfilmed parts, and walls just outside every room with gaps
+// at the doorways. From inside a filmed room its own plain walls are hidden behind the filmed ones.
+{
+  const H = 2.5, OFF = 0.05;
+  const mat = c => new THREE.MeshBasicMaterial({color:c, side:THREE.DoubleSide});
+  const wallMat = mat(0xd6d2c8), skirtMat = mat(0x8a7d6c);
+  for (const a of AREAS.filter(a => a.plain)) {
+    const [x0,x1,z0,z1] = a.r, w = x1-x0, d = z1-z0;
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0x9a948a)); f.rotation.x = -Math.PI/2; f.position.set((x0+x1)/2, 0.002, (z0+z1)/2); scene.add(f);
+    const c = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(0xe8e5de)); c.rotation.x = Math.PI/2; c.position.set((x0+x1)/2, H, (z0+z1)/2); scene.add(c);
+  }
+  let group = scene;
+  function seg(x0, z0, x1, z1){
+    const L = Math.hypot(x1-x0, z1-z0); if (L < 0.02) return;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(L, H), wallMat);
+    m.position.set((x0+x1)/2, H/2, (z0+z1)/2); m.rotation.y = -Math.atan2(z1-z0, x1-x0); group.add(m);
+    const k = new THREE.Mesh(new THREE.PlaneGeometry(L, 0.08), skirtMat); k.position.set((x0+x1)/2, 0.04, (z0+z1)/2); k.rotation.y = m.rotation.y; group.add(k);
+  }
+  function wall(x0, z0, x1, z1){
+    const horiz = Math.abs(z0-z1) < 1e-6, a0 = horiz ? Math.min(x0,x1) : Math.min(z0,z1), a1 = horiz ? Math.max(x0,x1) : Math.max(z0,z1);
+    const gaps = DOORS.filter(d => horiz ? (d[2] <= z0 && d[3] >= z0) : (d[0] <= x0 && d[1] >= x0)).map(d => horiz ? [d[0],d[1]] : [d[2],d[3]]).sort((p,q) => p[0]-q[0]);
+    let a = a0;
+    for (const [g0,g1] of gaps) { if (g1 <= a0 || g0 >= a1) continue; if (g0 > a) horiz ? seg(a,z0,g0,z0) : seg(x0,a,x0,g0); a = Math.max(a, g1); }
+    if (a < a1) horiz ? seg(a,z0,a1,z0) : seg(x0,a,x0,a1);
+  }
+  function box(r, g){ group = g; const [x0,x1,z0,z1] = r;
+    wall(x0-OFF, z0-OFF, x1+OFF, z0-OFF); wall(x0-OFF, z1+OFF, x1+OFF, z1+OFF);
+    wall(x0-OFF, z0-OFF, x0-OFF, z1+OFF); wall(x1+OFF, z0-OFF, x1+OFF, z1+OFF); }
+  for (const id of ORDER) { const g = ROOMS[id].walls = new THREE.Group(); scene.add(g); box(ROOMS[id].rect, g); }
+  // plain parts: the hallway and the front of the kitchen are one open space with the kitchen
+  box(AREAS[3].r, scene);
+  group = scene; const [x0,x1,z0,z1] = AREAS[1].r;
+  wall(x0-OFF, z0-OFF, x1+OFF, z0-OFF); wall(x1+OFF, z0-OFF, x1+OFF, z1);
+  // front door, in the kitchen's south wall next to the living room
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 2.0), mat(0x5b3a2a)); door.position.set(4.85, 1.0, 10.169+OFF+0.01); scene.add(door);
+}
+
+// ---- loading ----
+const meshes = {};
+async function loadRoom(id, onProgress){
+  const R = ROOMS[id], res = await fetch(R.file);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const total = +res.headers.get('content-length') || 0, chunks = []; let got = 0;
+  const rd = res.body.getReader();
+  for (;;) { const {done, value} = await rd.read(); if (done) break; chunks.push(value); got += value.length; if (total && onProgress) onProgress(got/total); }
+  const bytes = new Uint8Array(got); let o = 0; for (const c of chunks) { bytes.set(c, o); o += c.length; }
+  const spz = Object.values(unzipSync(bytes))[0];
+  const m = new SplatMesh({fileBytes: spz.buffer.slice(spz.byteOffset, spz.byteOffset + spz.byteLength)});
+  await m.initialized;
+  m.scale.setScalar(R.s); m.rotation.y = R.phi; m.position.set(...R.t);
+  scene.add(m); meshes[id] = m; updateVisibility(); drawPlan();
+  $('#bg').textContent = Object.keys(meshes).length < ORDER.length ? `Loading rooms… ${Object.keys(meshes).length}/${ORDER.length}` : '';
+}
+
+// ---- walking limits ----
+function inRect(x, z, r, pad){ return x >= r[0]+pad && x <= r[1]-pad && z >= r[2]+pad && z <= r[3]-pad; }
+function free(x, z){ return AREAS.some(a => inRect(x, z, a.r, RADIUS)) || DOORS.some(d => inRect(x, z, d, 0)); }
+function areaAt(x, z){ return AREAS.find(a => inRect(x, z, a.r, 0)) || AREAS[1]; }
+function distToRect(x, z, r){ const dx = Math.max(r[0]-x, 0, x-r[1]), dz = Math.max(r[2]-z, 0, z-r[3]); return Math.hypot(dx, dz); }
+
+// ---- floor plan ----
+const pc = $('#plan'), px = pc.getContext('2d');
+const PL = {x0:-0.4, z0:-0.3, s:21.5};
+const P = (x, z) => [(x-PL.x0)*PL.s, (z-PL.z0)*PL.s];
+function drawPlan(){
+  px.clearRect(0,0,pc.width,pc.height);
+  const cur = areaAt(cam.position.x, cam.position.z);
+  { const [x0,y0] = P(BEDROOM[0], BEDROOM[2]), [x1,y1] = P(BEDROOM[1], BEDROOM[3]); px.strokeStyle='rgba(255,255,255,.25)'; px.setLineDash([4,4]); px.strokeRect(x0,y0,x1-x0,y1-y0); px.setLineDash([]);
+    px.font='11px system-ui,sans-serif'; px.textAlign='center'; px.textBaseline='middle'; px.fillStyle='rgba(255,255,255,.4)'; px.fillText('Bedroom', (x0+x1)/2, (y0+y1)/2); }
+  for (const a of AREAS) {
+    const [x0,y0] = P(a.r[0], a.r[2]), [x1,y1] = P(a.r[1], a.r[3]);
+    px.fillStyle = a.name === cur.name ? 'rgba(243,238,230,.30)' : 'rgba(243,238,230,.10)';
+    px.fillRect(x0,y0,x1-x0,y1-y0); px.strokeStyle='rgba(255,255,255,.45)'; px.lineWidth = 1.2; px.strokeRect(x0,y0,x1-x0,y1-y0);
+  }
+  px.fillStyle='rgba(60,55,50,1)';
+  for (const d of DOORS) { const [x0,y0] = P(d[0]+.03,d[2]+.03), [x1,y1] = P(d[1]-.03,d[3]-.03); px.fillRect(x0,y0,x1-x0,y1-y0); }
+  px.font = '600 12px system-ui,sans-serif'; px.textAlign='center'; px.textBaseline='middle'; px.fillStyle='rgba(243,238,230,.85)';
+  for (const [id,lab] of [['living','Living'],['kitchen','Kitchen'],['kids','Kids'],['bath','Bath']]) { const r = ROOMS[id].rect, [x,y] = P((r[0]+r[1])/2, (r[2]+r[3])/2); px.globalAlpha = meshes[id] ? 1 : .4; px.fillText(lab, x, y); }
+  px.globalAlpha = 1;
+  const [ex,ey] = P(4.85, 10.169); px.fillStyle='#f3eee6'; px.beginPath(); px.moveTo(ex-6,ey+6); px.lineTo(ex+6,ey+6); px.lineTo(ex,ey-2); px.fill();
+  const [cx,cy] = P(cam.position.x, cam.position.z);
+  px.save(); px.translate(cx,cy); px.rotate(-yaw); px.fillStyle='#ffd27a';
+  px.beginPath(); px.moveTo(0,-9); px.lineTo(6,6); px.lineTo(0,3); px.lineTo(-6,6); px.closePath(); px.fill(); px.restore();
+}
+
+// ---- controls ----
+// Input sets targets; the camera eases toward them every frame, so movement and turning are smooth.
+const touch = matchMedia('(pointer:coarse)').matches;
+$('#hint').textContent = touch ? 'Left thumb: walk · Right thumb: look around' : 'WASD: walk · Drag or arrow keys: look around';
+setTimeout(() => $('#hint').style.opacity = 0, 8000);
+const keys = {};
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup',   e => keys[e.code] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+const LOOK = touch ? 0.0032 : 0.0024;      // radians per pixel dragged (lower = less sensitive)
+const DEAD = 0.15, STICK_R = 50;           // joystick dead zone and radius in px
+let moveId = null, lookId = null, sx = 0, sy = 0, mx = 0, my = 0, lx = 0, ly = 0;
+let yaw = START.yaw, pitch = 0, tYaw = START.yaw, tPitch = 0;
+const vel = new THREE.Vector2();
+const stick = $('#stick'), knob = $('#knob'), cv = ren.domElement;
+cam.position.set(START.x, EYE, START.z);
+
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  if (touch && e.clientX < innerWidth*0.45 && moveId === null) {
+    moveId = e.pointerId; sx = e.clientX; sy = e.clientY; mx = my = 0;
+    stick.style.left = sx + 'px'; stick.style.top = sy + 'px'; stick.style.display = 'block'; knob.style.transform = '';
+  } else if (lookId === null) { lookId = e.pointerId; lx = e.clientX; ly = e.clientY; }
+});
+cv.addEventListener('pointermove', e => {
+  if (e.pointerId === moveId) {
+    let dx = e.clientX - sx, dy = e.clientY - sy; const d = Math.hypot(dx, dy);
+    if (d > STICK_R) { dx *= STICK_R/d; dy *= STICK_R/d; }
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
+    const m = Math.min(1, d/STICK_R), k = m < DEAD ? 0 : Math.pow((m - DEAD)/(1 - DEAD), 1.6) / (m || 1);  // dead zone + gentle curve
+    mx = dx/STICK_R*k; my = dy/STICK_R*k;
+  } else if (e.pointerId === lookId) {
+    const dx = Math.max(-60, Math.min(60, e.clientX - lx)), dy = Math.max(-60, Math.min(60, e.clientY - ly));
+    tYaw += dx*LOOK; tPitch = Math.max(-1.1, Math.min(1.1, tPitch - dy*LOOK*0.8));
+    lx = e.clientX; ly = e.clientY;
+  }
+});
+const up = e => {
+  if (e.pointerId === moveId) { moveId = null; mx = my = 0; stick.style.display = 'none'; }
+  if (e.pointerId === lookId) lookId = null;
+};
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('lostpointercapture', up);
+addEventListener('wheel', e => { tPitch = Math.max(-1.1, Math.min(1.1, tPitch - e.deltaY*0.0008)); }, {passive:true});
+
+function fitFov(){ // wider view in portrait so phones don't feel cramped
+  const a = innerWidth/innerHeight, hfov = a < 1 ? 78 : 88;
+  cam.fov = Math.min(80, Math.max(52, 2*Math.atan(Math.tan(hfov*Math.PI/360)/a)*180/Math.PI));
+  cam.aspect = a; cam.updateProjectionMatrix();
+}
+addEventListener('resize', fitFov); addEventListener('orientationchange', () => setTimeout(fitFov, 200)); fitFov();
+
+let last = performance.now(), lastArea = null, planTick = 0;
+ren.setAnimationLoop(t => {
+  const dt = Math.min(0.05, (t - last)/1000); last = t;
+  let f = -my, s = mx;
+  if (keys.KeyW || keys.ArrowUp) f += 1; if (keys.KeyS || keys.ArrowDown) f -= 1; if (keys.KeyD) s += 1; if (keys.KeyA) s -= 1;
+  if (keys.ArrowLeft || keys.KeyQ) tYaw += 1.2*dt; if (keys.ArrowRight || keys.KeyE) tYaw -= 1.2*dt;
+  const len = Math.hypot(f, s); if (len > 1) { f /= len; s /= len; }
+  const kl = 1 - Math.exp(-dt*12);
+  yaw += (tYaw - yaw)*kl; pitch += (tPitch - pitch)*kl;
+  const wx = (-Math.sin(yaw)*f + Math.cos(yaw)*s)*SPEED, wz = (-Math.cos(yaw)*f - Math.sin(yaw)*s)*SPEED;
+  const ka = 1 - Math.exp(-dt*(f || s ? 6 : 9));
+  vel.x += (wx - vel.x)*ka; vel.y += (wz - vel.y)*ka;
+  // move, sliding along walls
+  const nx = cam.position.x + vel.x*dt, nz = cam.position.z + vel.y*dt;
+  if (free(nx, cam.position.z)) cam.position.x = nx; else vel.x = 0;
+  if (free(cam.position.x, nz)) cam.position.z = nz; else vel.y = 0;
+  cam.rotation.set(-pitch, yaw, 0);
+  updateVisibility();
+  ren.render(scene, cam);
+  const a = areaAt(cam.position.x, cam.position.z);
+  if (a !== lastArea) { lastArea = a; $('#title b').textContent = a.name; $('#title span').textContent = a.sub; }
+  if ((planTick += dt) > 0.1) { planTick = 0; drawPlan(); }
+});
+// Draw a filmed room only when you are in it or within a couple of metres of it; its plain outer walls
+// show only from outside, where they hide the blurry backs of the reconstruction.
+function updateVisibility(){
+  const x = cam.position.x, z = cam.position.z;
+  for (const id of ORDER) {
+    const R = ROOMS[id], inside = inRect(x, z, R.rect, 0);
+    if (meshes[id]) meshes[id].visible = distToRect(x, z, R.rect) < 3.6;
+    R.walls.visible = !inside;
+  }
+  // the kitchen is open to its unfilmed front part, so keep its walls off from there too
+  if (inRect(x, z, AREAS[1].r, 0)) ROOMS.kitchen.walls.visible = false;
+}
+window.debugCam = (x,z,y,p,h) => { cam.position.x = x; cam.position.z = z; yaw = tYaw = y; pitch = tPitch = p || 0; cam.position.y = h || EYE; };
+
+// tap the plan to jump to a place
+pc.addEventListener('pointerdown', e => e.stopPropagation());
+pc.addEventListener('click', e => {
+  const r = pc.getBoundingClientRect(), x = (e.clientX - r.left) * pc.width / r.width / PL.s + PL.x0, z = (e.clientY - r.top) * pc.height / r.height / PL.s + PL.z0;
+  const a = AREAS.find(a => inRect(x, z, a.r, 0)); if (!a) return;
+  const id = ORDER.find(id => ROOMS[id].rect === a.r);
+  if (id) { const q = SPOTS[id]; cam.position.x = q.x; cam.position.z = q.z; yaw = tYaw = q.yaw; tPitch = 0; vel.set(0,0); return; }
+  cam.position.x = Math.min(a.r[1]-0.3, Math.max(a.r[0]+0.3, x)); cam.position.z = Math.min(a.r[3]-0.3, Math.max(a.r[2]+0.3, z)); vel.set(0,0);
+});
+
+drawPlan();
+try {
+  await loadRoom('kitchen', p => $('#bar i').style.width = (50*p) + '%');
+  await loadRoom('living', p => $('#bar i').style.width = (50 + 50*p) + '%');
+} catch (e) { $('#msg').textContent = 'Could not load the apartment. Check your connection and reload.'; console.error(e); throw e; }
+$('#load').classList.add('hide'); window.ready = true;
+for (const id of ['bath','kids']) { try { await loadRoom(id); } catch (e) { console.error(e); } }
+window.allReady = true;
+</script>
+</body>
+</html>
